@@ -4,6 +4,8 @@ import hashlib
 import logging
 import struct
 
+from . import energy as energy_proto
+
 _LOGGER = logging.getLogger(__name__)
 
 HEADER_KEY = 0x12345678
@@ -43,6 +45,7 @@ class KocomClient:
         self._reader = None
         self._writer = None
         self._last_states = {}
+        self._last_energy = None
         self.paused = False
 
     async def close(self):
@@ -66,7 +69,8 @@ class KocomClient:
         self._reader = None
         self._writer = None
 
-    async def _recv_packet(self, timeout: float = 3.0):
+    async def _recv_raw(self, timeout: float = 3.0):
+        """(msg_type, body, raw 28바이트 헤더 포함 원시 패킷)을 돌려준다."""
         if self._reader is None:
             return None
         try:
@@ -79,9 +83,15 @@ class KocomClient:
             body = b""
             if body_len > 0:
                 body = await asyncio.wait_for(self._reader.readexactly(body_len), timeout=timeout)
-            return msg_type, body
+            return msg_type, body, hdr + body
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, OSError):
             return None
+
+    async def _recv_packet(self, timeout: float = 3.0):
+        pkt = await self._recv_raw(timeout=timeout)
+        if pkt is None:
+            return None
+        return pkt[0], pkt[1]
 
     async def _drain_extra(self, wait_s: float = 0.15):
         while True:
@@ -247,6 +257,102 @@ class KocomClient:
             if body is not None:
                 self._last_states[(dev_type, dev_idx)] = body
             return body
+
+    # ------------------------------------------------------------------
+    # 에너지 조회 (같은 상시 소켓 안에서 요청/응답을 주고받는다)
+    # ------------------------------------------------------------------
+    async def _collect_packets(self, first_timeout: float, quiet: float = 0.2):
+        """첫 패킷을 기다린 뒤 조용해질 때까지 추가 패킷을 모은다."""
+        first = await self._recv_raw(timeout=first_timeout)
+        if first is None:
+            return []
+        packets = [first]
+        while True:
+            nxt = await self._recv_raw(timeout=quiet)
+            if nxt is None:
+                return packets
+            packets.append(nxt)
+
+    async def _energy_exchange(self, pkt: bytes, min_body: int,
+                               first_timeout: float = 2.0, quiet: float = 0.2):
+        """패킷 1개를 보내고, 그에 대한 응답으로 보이는 원시 패킷을 고른다."""
+        if self._writer is None or self._writer.is_closing():
+            return None
+        self._writer.write(pkt)
+        await self._writer.drain()
+        packets = await self._collect_packets(first_timeout, quiet)
+        if not packets:
+            _LOGGER.debug("Kocom energy: no response (msg=0x%08x)",
+                          struct.unpack_from("<I", pkt, 4)[0])
+            return None
+        for msg_type, _body, _raw in packets:
+            if msg_type == energy_proto.MSG_ERROR:
+                _LOGGER.debug("Kocom energy: server rejected request (msg=0x%08x)",
+                              msg_type)
+                return None
+        usable = [p for p in packets if len(p[1]) >= min_body]
+        if not usable:
+            _LOGGER.debug(
+                "Kocom energy: unexpected response sizes %s (need body>=%d)",
+                [len(p[1]) for p in packets], min_body,
+            )
+            return None
+        return max(usable, key=lambda p: len(p[1]))[2]
+
+    async def fetch_energy(self):
+        """메뉴 -> 주소 -> 에너지 순으로 조회. 실패하면 None(마지막 성공값 유지)."""
+        async with self._lock:
+            if self.paused:
+                return self._last_energy
+            try:
+                await self._ensure_connected_locked()
+                result = await self._fetch_energy_locked()
+            except Exception as err:  # 에너지 조회 실패가 다른 기능을 막지 않게
+                _LOGGER.warning("Kocom energy fetch failed: %s", err)
+                await self._close_locked()
+                return self._last_energy
+            if result is not None:
+                self._last_energy = result
+            return result if result is not None else self._last_energy
+
+    async def _fetch_energy_locked(self):
+        menu_raw = await self._energy_exchange(
+            energy_proto.build_menu_request(), min_body=22
+        )
+        if menu_raw is None:
+            return None
+        disp_type = energy_proto.read_disp_type(menu_raw)
+        _LOGGER.debug("Kocom energy disp type: %s", disp_type)
+        if disp_type is None:
+            return None
+        if disp_type not in energy_proto.SUPPORTED_DISP_TYPES:
+            # 0200 등 아직 해석하지 못한 유형: 센서만 미지원으로 두고 나머지는 그대로.
+            return {
+                "supported": False,
+                "energy_disp_type": disp_type,
+                "months": {},
+                "values": {},
+                "reason": "unsupported_disp_type",
+            }
+
+        addr_raw = await self._energy_exchange(
+            energy_proto.build_addr_request(), min_body=22
+        )
+        if addr_raw is None:
+            return None
+        address = energy_proto.read_address(addr_raw)
+        if address is None:
+            return None
+
+        energy_raw = await self._energy_exchange(
+            energy_proto.build_energy_request(disp_type, address),
+            min_body=200,
+            first_timeout=3.0,
+        )
+        if energy_raw is None:
+            return None
+        return energy_proto.parse_energy_response(energy_raw, disp_type)
+
 
 MSG_VISIT = 0x01100041  # EXMSG 65
 MSG_VISIT_ACK = 0x01100042  # EXMSG 66
