@@ -304,16 +304,20 @@ class KocomClient:
         async with self._lock:
             if self.paused:
                 return self._last_energy
-            try:
-                await self._ensure_connected_locked()
-                result = await self._fetch_energy_locked()
-            except Exception as err:  # 에너지 조회 실패가 다른 기능을 막지 않게
-                _LOGGER.warning("Kocom energy fetch failed: %s", err)
+            # 세션이 유휴 상태에서 끊겼을 수 있어 응답이 없으면 한 번만 재접속해 본다.
+            for attempt in range(2):
+                try:
+                    await self._ensure_connected_locked()
+                    result = await self._fetch_energy_locked()
+                except Exception as err:  # 에너지 조회 실패가 다른 기능을 막지 않게
+                    _LOGGER.warning("Kocom energy fetch failed: %s", err)
+                    await self._close_locked()
+                    continue
+                if result is not None:
+                    self._last_energy = result
+                    return result
                 await self._close_locked()
-                return self._last_energy
-            if result is not None:
-                self._last_energy = result
-            return result if result is not None else self._last_energy
+            return self._last_energy
 
     async def _fetch_energy_locked(self):
         menu_raw = await self._energy_exchange(
@@ -351,7 +355,10 @@ class KocomClient:
         )
         if energy_raw is None:
             return None
-        return energy_proto.parse_energy_response(energy_raw, disp_type)
+        _LOGGER.debug("Kocom energy response: %d bytes", len(energy_raw))
+        result = energy_proto.parse_energy_response(energy_raw, disp_type)
+        _LOGGER.debug("Kocom energy months: %s", result.get("months"))
+        return result
 
 
 MSG_VISIT = 0x01100041  # EXMSG 65
