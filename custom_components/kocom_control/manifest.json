@@ -1,9 +1,10 @@
 {
-  "codeowners": [],
+  "codeowners": ["@macboooook"],
   "config_flow": true,
-  "documentation": "https://blog.oriang.net/61",
+  "documentation": "https://github.com/macboooook/kocom_control",
   "domain": "kocom_control",
   "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/macboooook/kocom_control/issues",
   "name": "Kocom Control",
   "version": "0.3.1"
 }
