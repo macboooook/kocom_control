@@ -1,4 +1,5 @@
 """Kocom Control integration."""
+import asyncio
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -7,13 +8,28 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import KocomClient
-from .const import CONF_IP, CONF_PHONE, DOMAIN, HEATERS, LIGHTS, SCAN_INTERVAL_SECONDS
+from .const import (
+    CONF_IP,
+    CONF_PHONE,
+    DOMAIN,
+    ENERGY_SCAN_INTERVAL_SECONDS,
+    HEATERS,
+    LIGHTS,
+    SCAN_INTERVAL_SECONDS,
+)
 from .visitor import async_download_and_save, format_visit_time, parse_visit_time
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.LIGHT, Platform.CLIMATE, Platform.SWITCH, Platform.CAMERA]
+PLATFORMS = [
+    Platform.LIGHT,
+    Platform.CLIMATE,
+    Platform.SWITCH,
+    Platform.CAMERA,
+    Platform.SENSOR,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -28,6 +44,50 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Shared with the camera entity so its time attribute is current even
     # before anyone opens the dashboard.
     visitor = {"filename": None, "index": None, "visit_time": None, "image": None}
+
+    # Shared with the energy sensors.  Energy is polled on its own, much slower
+    # interval; a failure here must never disturb the 30s state polling.
+    energy_state = {
+        "data": None,
+        "disp_type": None,
+        "error": None,
+        "last_ok": None,
+        # 설정 단계에서는 조회하지 않는다(3초 뒤 백그라운드 첫 조회가 채운다).
+        "last_try": dt_util.utcnow(),
+    }
+    energy_period = timedelta(seconds=ENERGY_SCAN_INTERVAL_SECONDS)
+
+    async def async_fetch_energy(force: bool = False) -> None:
+        """에너지 사용량 조회. 어떤 경우에도 예외를 밖으로 던지지 않는다."""
+        if client.paused:
+            return
+        now = dt_util.utcnow()
+        last_try = energy_state["last_try"]
+        if not force and last_try is not None and now - last_try < energy_period:
+            return
+        energy_state["last_try"] = now
+        try:
+            result = await client.fetch_energy()
+        except Exception as err:  # noqa: BLE001 - never break the main poll
+            _LOGGER.debug("Kocom energy poll failed: %s", err)
+            energy_state["error"] = str(err)
+            return
+        if not result:
+            energy_state["error"] = energy_state["error"] or "no response"
+            _LOGGER.debug("Kocom energy poll returned no data")
+            return
+        energy_state["data"] = result
+        energy_state["disp_type"] = result.get("energy_disp_type")
+        energy_state["last_ok"] = now
+        if result.get("supported"):
+            energy_state["error"] = None
+        else:
+            energy_state["error"] = "unsupported"
+            _LOGGER.info(
+                "Kocom energy query type %s is not supported yet; "
+                "energy sensors stay unavailable",
+                result.get("energy_disp_type"),
+            )
 
     async def async_update():
         try:
@@ -82,6 +142,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         )
         except Exception:
             _LOGGER.exception("Kocom visitor poll failed")
+        # Slow, best-effort energy query on the same socket (interval-gated).
+        try:
+            await async_fetch_energy()
+        except Exception:  # noqa: BLE001 - 에너지 실패는 주 폴링을 실패시키지 않는다
+            _LOGGER.exception("Kocom energy poll failed")
         return states
 
     coordinator = DataUpdateCoordinator(
@@ -97,8 +162,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "client": client,
         "coordinator": coordinator,
         "visitor": visitor,
+        "energy": energy_state,
     }
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Populate the energy sensors shortly after startup instead of delaying
+    # setup with three extra request/response round trips.
+    async def _first_energy_poll():
+        await asyncio.sleep(3)
+        # 그 사이에 통합 구성 요소가 내려갔다면 소켓을 다시 열지 않는다.
+        if hass.data.get(DOMAIN, {}).get(entry.entry_id) is None:
+            return
+        await async_fetch_energy(force=True)
+        coordinator.async_update_listeners()
+
+    hass.async_create_task(_first_energy_poll())
     return True
 
 
