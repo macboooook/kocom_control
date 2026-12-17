@@ -1,26 +1,28 @@
-# Kocom Control
+# 코콤 컨트롤 (Kocom Control)
 
-Home Assistant custom integration for Kocom wallpad (코콤 월패드) via the complex server.
+코콤 월패드를 단지 서버를 통해 Home Assistant에 연동하는 커스텀 통합 구성 요소입니다.
 
-## Features
+## 기능
 
-- Living-room light (2 channels)
-- Heating (6 zones)
-- Connection pause switch (closes only the socket, keeps entity values)
-- Visitor camera: latest visitor photo with visit time (to the second), 30-second polling, new-visitor event `kocom_visitor_new`
+- 거실 조명 2채널
+- 난방 6개 구역
+- 연결 일시정지 스위치 (소켓만 닫고 엔티티 값은 유지)
+- 방문자 카메라: 최근 방문자 사진과 방문 시간(초 단위), 30초 폴링, 새 방문자 이벤트 `kocom_visitor_new`
 
-## Install (HACS custom repository or manual)
+## 설치
 
-Manual: copy `custom_components/kocom_control` into your Home Assistant `/config/custom_components/`, restart, then add the integration in Settings > Devices & services.
+HACS 커스텀 레포지토리로 추가하거나, 수동으로 설치할 수 있습니다.
 
-You need your complex server IP, Kocom account ID and password. Credentials are stored only in Home Assistant config entry.
+수동 설치: `custom_components/kocom_control` 폴더를 Home Assistant의 `/config/custom_components/`에 복사하고 재시작한 뒤, 설정 > 기기 및 서비스에서 통합 구성 요소를 추가하세요.
 
-## Notes
+단지 서버 IP, 코콤 계정 ID와 비밀번호가 필요합니다. 자격 증명은 Home Assistant 구성 항목에만 저장됩니다.
 
-- One account allows one session. A duplicate login kicks the phone app or this integration.
-- Doorbell alerts are FCM-only, so new visitors are detected by polling the visit list.
-- Do not disable the integration for tests; use the connection pause switch instead, or Matter Hub room/name settings may reset.
+## 주의 사항
 
-## Version
+- 계정 1개당 세션 1개만 허용됩니다. 중복 로그인하면 휴대폰 앱이나 이 통합 구성 요소가 로그아웃됩니다.
+- 초인종 알림은 FCM 전용이라, 새 방문자는 방문 목록 폴링으로 감지합니다.
+- 테스트할 때 통합 구성 요소를 비활성화하지 마세요. 연결 일시정지 스위치를 사용하세요. 비활성화하면 Matter Hub 방/이름 설정이 초기화될 수 있습니다.
+
+## 버전
 
 0.3.1
